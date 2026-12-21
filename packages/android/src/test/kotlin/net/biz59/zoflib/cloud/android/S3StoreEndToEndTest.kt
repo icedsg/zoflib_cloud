@@ -293,6 +293,55 @@ class S3StoreEndToEndTest {
         }
     }
 
+    @Test fun `resumable upload goes on after a cut without sending finished parts again`(): Unit = runBlocking {
+        val size = Files.size(big)
+        val start = store.startResumable(bucket, "resume/blob.bin", size, partSize = 8L * 1024 * 1024)
+        assertEquals(6, start.partCount)
+        val saved = AtomicReference(start)
+        val failure = AtomicReference<Throwable>()
+        val job = AtomicReference<Job>()
+        val first = launch(Dispatchers.Default) {
+            try {
+                store.continueResumable(bucket, start, big, onPart = { saved.set(it) }, options = OperationOptions(progress = { sent ->
+                    if (sent > 20L * 1024 * 1024) job.get()?.cancel()
+                }))
+            } catch (error: Throwable) {
+                failure.set(error)
+            }
+        }
+        job.set(first)
+        first.join()
+        val error = failure.get()
+        assertTrue(error is CloudException && error.code == ErrorCode.CANCELLED, "expected cancelled, got $error")
+        val cut = saved.get()
+        assertEquals(2, cut.parts.size, "two whole parts before the cut")
+        expectCode(ErrorCode.NOT_FOUND) { store.stat(bucket, "resume/blob.bin") }
+
+        // A new process: only the session is known. Parts already on the server are not sent again.
+        val firstProgress = AtomicLong(-1)
+        val partsSent = AtomicInteger(0)
+        val item = store.continueResumable(bucket, cut.copy(parts = emptyList()), big, onPart = { partsSent.incrementAndGet() },
+            options = OperationOptions(progress = { firstProgress.compareAndSet(-1, it) }))
+        assertEquals(16L * 1024 * 1024, firstProgress.get(), "starts after the two parts the server has")
+        assertEquals(1 + 4, partsSent.get(), "the listing, then the four missing parts")
+        assertEquals(size, item.size)
+        assertTrue(item.etag!!.endsWith("-6"), "six parts, got ${item.etag}")
+        val target = work.resolve("resume-down.bin")
+        store.download(bucket, "resume/blob.bin", target)
+        assertEquals(sha256(big), sha256(target))
+    }
+
+    @Test fun `resumable upload that was given up or whose file changed`(): Unit = runBlocking {
+        val source = file(ByteArray(6 * 1024 * 1024) { it.toByte() })
+        val session = store.startResumable(bucket, "resume/gone.bin", Files.size(source))
+        store.abortResumable(bucket, session)
+        store.abortResumable(bucket, session)
+        expectCode(ErrorCode.NOT_FOUND) { store.continueResumable(bucket, session, source) }
+        val other = store.startResumable(bucket, "resume/changed.bin", 123)
+        expectCode(ErrorCode.CONFLICT) { store.continueResumable(bucket, other, source) }
+        store.abortResumable(bucket, other)
+    }
+
     @Test fun `deadline turns into cancelled`(): Unit = runBlocking {
         expectCode(ErrorCode.CANCELLED) { store.list(bucket, "", options = OperationOptions(deadlineMs = 0)) }
     }

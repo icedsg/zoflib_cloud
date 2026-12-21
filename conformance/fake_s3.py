@@ -2,7 +2,7 @@
 """Disposable fake S3 server for package tests: python conformance/fake_s3.py [PORT]  (0 = pick one; prints the port).
 
 Path-style only, one in-memory bucket set, verifies the SigV4 signature of every request (so signing bugs in a package
-fail here), supports ListObjectsV2, HEAD, GET, PUT, copy, DELETE and multipart upload. Stdlib only, test use only.
+fail here), supports ListObjectsV2, HEAD, GET, PUT, copy, DELETE and multipart upload (with ListParts). Stdlib only, test use only.
 """
 import hashlib, hmac, sys, threading, urllib.parse, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,6 +69,8 @@ class Handler(BaseHTTPRequestHandler):
             if m == "HEAD":
                 if key not in b: return self._send(404)
                 return self._send(200, headers={"Content-Length": str(len(b[key][0])), "ETag": '"%s"' % b[key][1], "Last-Modified": "Mon, 01 Jun 2026 00:00:00 GMT"})
+            if m == "GET" and "uploadId" in q:
+                return self._parts(q)
             if m == "GET":
                 if key not in b: return self._err(404, "NoSuchKey")
                 return self._send(200, b[key][0])
@@ -80,11 +82,13 @@ class Handler(BaseHTTPRequestHandler):
                 uid = uuid.uuid4().hex; UPLOADS[uid] = {}
                 return self._send(200, f"<InitiateMultipartUploadResult><UploadId>{uid}</UploadId></InitiateMultipartUploadResult>".encode())
             if m == "POST" and "uploadId" in q:
+                if q["uploadId"] not in UPLOADS: return self._err(404, "NoSuchUpload")
                 parts = UPLOADS.pop(q["uploadId"])
                 data = b"".join(parts[i] for i in sorted(parts))
                 b[key] = (data, hashlib.md5(data).hexdigest() + "-%d" % len(parts))
                 return self._send(200, b"<CompleteMultipartUploadResult/>")
             if m == "PUT" and "partNumber" in q:
+                if q["uploadId"] not in UPLOADS: return self._err(404, "NoSuchUpload")
                 UPLOADS[q["uploadId"]][int(q["partNumber"])] = body
                 return self._send(200, headers={"ETag": '"%s"' % hashlib.md5(body).hexdigest()})
             if m == "PUT":
@@ -97,6 +101,19 @@ class Handler(BaseHTTPRequestHandler):
                 b[key] = (body, hashlib.md5(body).hexdigest())
                 return self._send(200, headers={"ETag": '"%s"' % b[key][1]})
         self._err(400, "InvalidRequest")
+
+    def _parts(self, q):
+        parts = UPLOADS.get(q["uploadId"])
+        if parts is None: return self._err(404, "NoSuchUpload")
+        marker, size = int(q.get("part-number-marker") or 0), int(q.get("max-parts", 1000))
+        numbers = [n for n in sorted(parts) if n > marker]
+        page, more = numbers[:size], len(numbers) > size
+        x = ["<ListPartsResult>", f"<IsTruncated>{'true' if more else 'false'}</IsTruncated>"]
+        if more: x.append(f"<NextPartNumberMarker>{page[-1]}</NextPartNumberMarker>")
+        for n in page:
+            x.append(f"<Part><PartNumber>{n}</PartNumber><ETag>&quot;{hashlib.md5(parts[n]).hexdigest()}&quot;</ETag><Size>{len(parts[n])}</Size></Part>")
+        x.append("</ListPartsResult>")
+        self._send(200, "".join(x).encode(), {"Content-Type": "application/xml"})
 
     def _list(self, b, q):
         prefix, delim, size = q.get("prefix", ""), q.get("delimiter"), int(q.get("max-keys", 1000))

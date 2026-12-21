@@ -102,3 +102,31 @@ internal val utf8Comparator = Comparator<String> { a, b ->
     }
     aa.size.compareTo(bb.size)
 }
+
+/** A part of a [MultipartSession] the server has: its number (from 1) and the ETag it gave. */
+data class UploadedPart(val number: Int, val etag: String)
+
+/**
+ * A resumable multipart upload of [size] bytes to [key] (see `S3Store.startResumable`). Small enough to keep as JSON
+ * after every part; [parts] are the parts known to be on the server.
+ */
+data class MultipartSession(
+    val key: String,
+    val uploadId: String,
+    val partSize: Long,
+    val size: Long,
+    val parts: List<UploadedPart> = emptyList(),
+) {
+    init {
+        require(partSize > 0) { "partSize must be positive" }
+    }
+
+    /** At least one part, also for an empty file. */
+    val partCount: Int get() = maxOf(1L, (size + partSize - 1) / partSize).toInt()
+
+    fun partLength(number: Int): Long = if (size == 0L) 0L else minOf(partSize, size - (number - 1).toLong() * partSize)
+
+    val uploadedBytes: Long get() = parts.sumOf { partLength(it.number) }
+
+    override fun toString() = "MultipartSession(key=$key, parts=${parts.size}/$partCount)"
+}

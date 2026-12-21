@@ -48,4 +48,14 @@ class ModelsTest {
         val values = listOf("\uD800\uDC00", "\uE000")
         assertEquals(listOf("\uE000", "\uD800\uDC00"), values.sortedWith(utf8Comparator))
     }
+
+    @Test fun `multipart session parts`() {
+        val session = MultipartSession("k", "u", 10, 25, listOf(UploadedPart(1, "a"), UploadedPart(3, "c")))
+        assertEquals(3, session.partCount)
+        assertEquals(listOf(10L, 10L, 5L), (1..3).map(session::partLength))
+        assertEquals(15L, session.uploadedBytes)
+        assertEquals(1, MultipartSession("k", "u", 10, 0).partCount)
+        assertEquals(2, MultipartSession("k", "u", 10, 20).partCount)
+        assertFalse(session.toString().contains("u,"))
+    }
 }

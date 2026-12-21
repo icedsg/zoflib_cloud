@@ -50,6 +50,7 @@ class S3Store private constructor(
     companion object {
         private const val SINGLE_PUT_LIMIT = 32L * 1024 * 1024
         private const val MIN_PART_SIZE = 16L * 1024 * 1024
+        private const val MIN_RESUMABLE_PART = 5L * 1024 * 1024
         private const val PART_COUNT_TARGET = 9_000L
         private const val BUFFER_SIZE = 64 * 1024
         private const val CONNECT_TIMEOUT_MS = 15_000
@@ -268,6 +269,103 @@ class S3Store private constructor(
         val location = locate(root, path, "")
         val query = SigV4.presignQuery("GET", location.canonicalUri, location.host, credential, region, clock.instant(), expiresSeconds)
         "${location.url}?$query"
+    }
+
+    // ---- resumable multipart upload ------------------------------------------------------------------------------
+
+    /**
+     * Starts a multipart upload of [size] bytes to [path] that can be continued after a lost connection or a restarted
+     * process: keep the returned session (and every session [continueResumable] reports) somewhere that survives, then
+     * call [continueResumable] with the same file until it returns. Parts are [partSize] bytes (at least 5 MiB; by
+     * default 16 MiB, more for files over about 140 GiB). Nothing is aborted on failure: call [abortResumable] to give up.
+     */
+    suspend fun startResumable(root: String, path: String, size: Long, partSize: Long? = null): MultipartSession = mapped(null) {
+        currentCoroutineContext().ensureActive()
+        require(size >= 0) { "size must not be negative" }
+        val part = maxOf(partSize ?: MIN_PART_SIZE, MIN_RESUMABLE_PART, (size + PART_COUNT_TARGET - 1) / PART_COUNT_TARGET)
+        val uploadId = send(Request("POST", root, path, listOf("uploads" to ""), mapOf("content-type" to contentTypeFor(path)),
+            Body.Bytes(ByteArray(0)), idempotent = false)) { response, _ ->
+            S3Xml.parse(response.bytes())?.let { S3Xml.text(it, "UploadId")?.trim() }?.takeIf { it.isNotEmpty() }
+        } ?: throw CloudException(ErrorCode.PROVIDER_ERROR, "Multipart upload did not start")
+        MultipartSession(path, uploadId, part, size)
+    }
+
+    /**
+     * Sends the parts of [session] the server doesn't have yet (asked with ListParts, so parts that arrived before a cut
+     * are not sent again) from [source], then completes the upload and gives the stored object. [onPart] gets the
+     * session after every finished part. [OperationOptions.progress] counts bytes of the whole file, parts already there
+     * included. A session the server no longer knows fails with [ErrorCode.NOT_FOUND]: start a new one.
+     */
+    suspend fun continueResumable(
+        root: String, session: MultipartSession, source: Path, onPart: (MultipartSession) -> Unit = {},
+        options: OperationOptions = OperationOptions(),
+    ): CloudItem = mapped(options) {
+        currentCoroutineContext().ensureActive()
+        if (!Files.isRegularFile(source)) throw CloudException(ErrorCode.NOT_FOUND, "Source file not found")
+        if (Files.size(source) != session.size) throw CloudException(ErrorCode.CONFLICT, "Source file changed since the upload started")
+        val count = session.partCount
+        val there = listParts(root, session.key, session.uploadId)
+            .filter { it.number in 1..count && it.size == session.partLength(it.number) }
+            .associateBy { it.number }
+        var current = session.copy(parts = there.values.map { UploadedPart(it.number, it.etag) }.sortedBy { it.number })
+        onPart(current)
+        var doneBytes = current.parts.sumOf { session.partLength(it.number) }
+        options.progress?.invoke(doneBytes)
+        for (number in 1..count) {
+            if (number in there) continue
+            currentCoroutineContext().ensureActive()
+            val offset = (number - 1).toLong() * session.partSize
+            val length = session.partLength(number)
+            val base = doneBytes
+            val partProgress = options.progress?.let { report -> { sent: Long -> report(base + sent) } }
+            val query = listOf("partNumber" to number.toString(), "uploadId" to session.uploadId)
+            val etag = send(Request("PUT", root, session.key, query, body = Body.FileSlice(source, offset, length, partProgress))) { response, _ ->
+                response.header("ETag") ?: throw CloudException(ErrorCode.PROVIDER_ERROR, "Part upload returned no ETag")
+            }
+            doneBytes += length
+            current = current.copy(parts = (current.parts + UploadedPart(number, etag)).sortedBy { it.number })
+            onPart(current)
+        }
+        val xml = buildString {
+            append("<CompleteMultipartUpload>")
+            current.parts.forEach { part ->
+                append("<Part><PartNumber>").append(part.number).append("</PartNumber><ETag>")
+                append(S3Xml.escape(part.etag)).append("</ETag></Part>")
+            }
+            append("</CompleteMultipartUpload>")
+        }
+        send(Request("POST", root, session.key, listOf("uploadId" to session.uploadId), mapOf("content-type" to "application/xml"),
+            Body.Bytes(xml.toByteArray(Charsets.UTF_8)), idempotent = false)) { response, _ -> failOnErrorBody(response) }
+        stat(root, session.key)
+    }
+
+    /** Gives up a resumable upload: the server drops the parts it holds. An upload it no longer knows is fine. */
+    suspend fun abortResumable(root: String, session: MultipartSession) = mapped(null) {
+        try {
+            send(Request("DELETE", root, session.key, listOf("uploadId" to session.uploadId))) { _, _ -> }
+        } catch (error: HttpError) {
+            if (error.status != 404) throw error
+        }
+    }
+
+    private class ListedPart(val number: Int, val etag: String, val size: Long)
+
+    private suspend fun listParts(root: String, key: String, uploadId: String): List<ListedPart> {
+        val parts = mutableListOf<ListedPart>()
+        var marker: String? = null
+        do {
+            val query = listOf("uploadId" to uploadId) + (marker?.let { listOf("part-number-marker" to it) } ?: emptyList())
+            marker = send(Request("GET", root, key, query)) { response, _ ->
+                val doc = S3Xml.parse(response.bytes()) ?: throw CloudException(ErrorCode.PROVIDER_ERROR, "ListParts answer unreadable")
+                S3Xml.children(doc, "Part").forEach { part ->
+                    val number = S3Xml.text(part, "PartNumber")?.trim()?.toIntOrNull() ?: return@forEach
+                    val etag = S3Xml.text(part, "ETag")?.trim() ?: return@forEach
+                    parts += ListedPart(number, etag, S3Xml.text(part, "Size")?.trim()?.toLongOrNull() ?: -1)
+                }
+                if (S3Xml.text(doc, "IsTruncated")?.trim() == "true") S3Xml.text(doc, "NextPartNumberMarker")?.trim()?.takeIf { it.isNotEmpty() } else null
+            }
+        } while (marker != null)
+        return parts
     }
 
     override fun close() = Unit
@@ -589,7 +687,7 @@ class S3Store private constructor(
         val code = when (providerCode) {
             "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidToken" -> ErrorCode.AUTHENTICATION
             "AccessDenied", "AllAccessDisabled" -> ErrorCode.PERMISSION
-            "NoSuchKey", "NoSuchBucket", "NotFound" -> ErrorCode.NOT_FOUND
+            "NoSuchKey", "NoSuchBucket", "NotFound", "NoSuchUpload" -> ErrorCode.NOT_FOUND
             "BucketAlreadyExists", "BucketAlreadyOwnedByYou", "PreconditionFailed", "OperationAborted" -> ErrorCode.CONFLICT
             "SlowDown", "Throttling", "ThrottlingException" -> ErrorCode.THROTTLED
             "QuotaExceeded", "StorageFull" -> ErrorCode.QUOTA

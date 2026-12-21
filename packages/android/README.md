@@ -51,6 +51,11 @@ and the call fails with `CloudException(CANCELLED)`. `deadlineMs` works the same
 
 - Uploads up to 32 MiB are one PUT. Larger files use multipart upload (parts of at least 16 MiB), streamed from the
   file. A failed or cancelled multipart upload is aborted on the server.
+- Resumable uploads (`S3Store` only, not part of the shared contract): `startResumable(root, path, size)` gives a
+  `MultipartSession` (key, upload id, part size, finished parts) to keep after every part, for example as JSON;
+  `continueResumable(root, session, file, onPart)` asks the server which parts it has (ListParts), sends only the
+  others, then completes, so a lost connection or a restarted app goes on where it stopped; `abortResumable` gives
+  up. Nothing is aborted on failure. A session the server no longer knows fails with `NOT_FOUND`.
 - Downloads go to a temporary file next to the destination, which then replaces the destination.
 - `progress` receives the bytes sent or received so far, on the worker thread.
 - Requests that fail with 429, 500, 502, 503, 504 or a dropped connection are tried up to 3 times.
