@@ -17,6 +17,11 @@ public struct CloudItem: Sendable, Equatable, Identifiable {
     public var etag: String?
     public var id: String { root + "/" + path }
     public var isFolder: Bool { kind == .folder }
+
+    /// For apps that keep listings themselves (a local index) and show them before the live listing.
+    public init(root: String, path: String, name: String, kind: ItemKind, size: Int64?, modified: String?, etag: String?) {
+        self.root = root; self.path = path; self.name = name; self.kind = kind; self.size = size; self.modified = modified; self.etag = etag
+    }
 }
 
 public struct CloudPage: Sendable, Equatable {
