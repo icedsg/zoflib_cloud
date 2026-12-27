@@ -82,7 +82,11 @@ func handle(_ req: [String: Any]) async throws -> Any {
         let r = try await t.value
         return ["items": r.items.map(wire), "truncated": r.truncated]
     case "download":
-        let d = try await store.download(path, opts)
+        // Through the file download, so the suite checks the path apps use; the memory read stays covered by unit tests.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("zoflib-driver-\(UUID().uuidString)/file")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try await store.download(path, to: file, opts)
+        let d = try Data(contentsOf: file)
         return ["content_b64": d.base64EncodedString(), "size": d.count]
     case "upload": return wire(try await store.upload(path, bytes(a), opts))
     case "copy": return wire(try await store.copy(path, to: a["to"] as? String ?? "", opts))

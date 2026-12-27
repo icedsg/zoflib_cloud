@@ -85,8 +85,10 @@ public final class CloudStore: Sendable {
         try begin(options)
         let prefix = dirOf(path)
         let page = try await backend.listPage(prefix: prefix, delimiter: "/", token: options.token, maxKeys: max(1, options.pageSize))
-        var rows = page.objects.filter { !sameKey($0.key, prefix) }.map { ($0.key, item($0)) }
-        rows += page.prefixes.filter { !sameKey($0, prefix) }.map { ($0, folder($0)) }
+        // App data (.zofle-thumbs/ and the like) is never listed, unless the caller browses inside it on purpose.
+        let shown = { (key: String) in !sameKey(key, prefix) && (Thumbnails.isReserved(prefix) || !Thumbnails.isReserved(key)) }
+        var rows = page.objects.filter { shown($0.key) }.map { ($0.key, item($0)) }
+        rows += page.prefixes.filter(shown).map { ($0, folder($0)) }
         rows.sort { utf8Less($0.0, $1.0) }
         return CloudPage(items: rows.map(\.1), nextToken: page.nextToken)
     }
@@ -106,13 +108,14 @@ public final class CloudStore: Sendable {
                        onResult: (@Sendable (Int) -> Void)? = nil) async throws -> SearchResult {
         try begin(options)
         let q = fold(query)
+        let showReserved = Thumbnails.isReserved(under)
         var items: [CloudItem] = []
         var token: String?
         repeat {
             try checkCancelled()
             let page = try await backend.listPage(prefix: under, delimiter: nil, token: token, maxKeys: 1000)
             for o in page.objects {
-                if o.key.hasSuffix("/") || !fold(nameOf(o.key)).contains(q) { continue }
+                if o.key.hasSuffix("/") || (!showReserved && Thumbnails.isReserved(o.key)) || !fold(nameOf(o.key)).contains(q) { continue }
                 try checkCancelled()
                 if items.count >= options.limit { return SearchResult(items: items, truncated: true) }
                 items.append(item(o))
@@ -128,6 +131,43 @@ public final class CloudStore: Sendable {
         guard let o = try await backend.head(path) else { throw CloudError(.notFound, "no such item") }
         if let max = options.maxBytes, o.size > max { throw CloudError(.quota, "larger than maxBytes") }
         return try await backend.get(path)
+    }
+
+    /// Streams the file to `file` (parent folders are made): a temporary `.zoflib-*.part` beside it, then an atomic
+    /// replace, so a cut or cancelled download never leaves a half file under the real name.
+    @discardableResult
+    public func download(_ path: String, to file: URL, _ options: OperationOptions = .init()) async throws -> CloudItem {
+        try begin(options)
+        guard let o = try await backend.head(path) else { throw CloudError(.notFound, "no such item") }
+        if let max = options.maxBytes, o.size > max { throw CloudError(.quota, "larger than maxBytes") }
+        let fm = FileManager.default
+        let dir = file.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let part = dir.appendingPathComponent(".zoflib-\(UUID().uuidString).part")
+        defer { try? fm.removeItem(at: part) }
+        let got = try await backend.download(path, to: part)
+        if let max = options.maxBytes, got.size > max { throw CloudError(.quota, "larger than maxBytes") }
+        try checkCancelled()
+        if fm.fileExists(atPath: file.path) { _ = try fm.replaceItemAt(file, withItemAt: part) } else { try fm.moveItem(at: part, to: file) }
+        return item(got)
+    }
+
+    /// Up to `length` bytes from `offset` (fewer at the end of the file, none past it).
+    public func read(_ path: String, offset: Int64, length: Int64, _ options: OperationOptions = .init()) async throws -> Data {
+        try begin(options)
+        guard offset >= 0, length >= 0 else { throw CloudError(.invalidConfig, "offset and length must not be negative") }
+        guard let o = try await backend.head(path) else { throw CloudError(.notFound, "no such item") }
+        let n = min(length, o.size - offset)
+        if n <= 0 { return Data() }
+        return try await backend.getRange(path, offset: offset, length: n)
+    }
+
+    /// A short-lived link a player can stream from (byte ranges work). Anyone holding it can read the file until it
+    /// expires (default 15 minutes): never log, show or store it.
+    public func signedLink(_ path: String, expiresIn seconds: Int = 900, _ options: OperationOptions = .init()) async throws -> URL {
+        try begin(options)
+        guard try await backend.head(path) != nil else { throw CloudError(.notFound, "no such item") }
+        return try await backend.signedGet(path, expiresIn: seconds)
     }
 
     public func upload(_ path: String, _ data: Data, _ options: OperationOptions = .init()) async throws -> OperationReceipt {

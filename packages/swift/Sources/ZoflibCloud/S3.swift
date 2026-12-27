@@ -89,6 +89,23 @@ enum SigV4 {
         let key = hmac(hmac(hmac(hmac(Data("AWS4\(cred.secretAccessKey)".utf8), day), region), "s3"), "aws4_request")
         return "AWS4-HMAC-SHA256 Credential=\(cred.accessKeyId)/\(scope), SignedHeaders=\(names.joined(separator: ";")), Signature=\(hex(hmac(key, toSign)))"
     }
+
+    /// Query string (no '?') of a presigned request that signs only the host header; ends with X-Amz-Signature.
+    static func presignQuery(method: String, path: String, host: String, cred: Credential, region: String, date: Date,
+                             expires: Int) -> String {
+        let stamp = stamp(date)
+        let day = String(stamp.prefix(8))
+        let scope = "\(day)/\(region)/s3/aws4_request"
+        var q = [("X-Amz-Algorithm", "AWS4-HMAC-SHA256"), ("X-Amz-Credential", "\(cred.accessKeyId)/\(scope)"), ("X-Amz-Date", stamp),
+                 ("X-Amz-Expires", String(expires)), ("X-Amz-SignedHeaders", "host")]
+        if let t = cred.sessionToken { q.append(("X-Amz-Security-Token", t)) }
+        let cq = q.map { (encode($0.0, keepSlash: false), encode($0.1, keepSlash: false)) }
+            .sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+        let canonical = [method, path.isEmpty ? "/" : path, cq, "host:\(host)\n", "host", "UNSIGNED-PAYLOAD"].joined(separator: "\n")
+        let toSign = "AWS4-HMAC-SHA256\n\(stamp)\n\(scope)\n\(sha256Hex(Data(canonical.utf8)))"
+        let key = hmac(hmac(hmac(hmac(Data("AWS4\(cred.secretAccessKey)".utf8), day), region), "s3"), "aws4_request")
+        return "\(cq)&X-Amz-Signature=\(hex(hmac(key, toSign)))"
+    }
 }
 
 /// Generic S3-compatible backend. Single PUT uploads (no multipart yet: `multipart_upload` is not reported).
@@ -110,39 +127,57 @@ public final class S3Backend: CloudBackend, @unchecked Sendable {
     ]
     private static let statusCodes: [Int: CloudErrorCode] = [401: .authentication, 403: .permission, 404: .notFound, 429: .throttled, 503: .throttled, 507: .quota]
 
-    private func send(_ method: String, _ key: String = "", query: [(String, String)] = [], body: Data? = nil,
-                       headers extra: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
-        try checkCancelled()
-        let cred = try await credentials(config.credentialRef, config.sessionTokenRef)
-        guard let base = URL(string: config.endpoint) else { throw CloudError(.invalidConfig, "endpoint is not a URL") }
+    /// Scheme, host (with port) and encoded path of a key, path-style or virtual-hosted.
+    private func location(_ key: String) throws -> (scheme: String, host: String, path: String) {
+        guard let base = URL(string: config.endpoint), let scheme = base.scheme, let baseHost = base.host else {
+            throw CloudError(.invalidConfig, "endpoint is not a URL")
+        }
         let basePath = base.path.hasSuffix("/") ? String(base.path.dropLast()) : base.path
         let virtual = config.addressing == .virtual
-        let hostName = base.host! + (base.port.map { ":\($0)" } ?? "")
+        let hostName = baseHost + (base.port.map { ":\($0)" } ?? "")
         let host = virtual ? "\(config.root).\(hostName)" : hostName
         let rawPath = virtual ? "\(basePath)/\(key)" : "\(basePath)/\(config.root)" + (key.isEmpty ? "" : "/\(key)")
-        let path = SigV4.encode(rawPath.isEmpty ? "/" : rawPath, keepSlash: true)
+        return (scheme, host, SigV4.encode(rawPath.isEmpty ? "/" : rawPath, keepSlash: true))
+    }
+
+    private func request(_ method: String, _ key: String, query: [(String, String)], body: Data?,
+                         headers extra: [String: String]) async throws -> URLRequest {
+        try checkCancelled()
+        let cred = try await credentials(config.credentialRef, config.sessionTokenRef)
+        let (scheme, host, path) = try location(key)
         let payload = body.map { SigV4.sha256Hex($0) } ?? Self.emptyHash
         var h = ["host": host, "x-amz-date": SigV4.stamp(Date()), "x-amz-content-sha256": payload]
         if let t = cred.sessionToken { h["x-amz-security-token"] = t }
         for (k, v) in extra { h[k.lowercased()] = v }
         let qs = query.isEmpty ? "" : "?" + query.sorted { $0.0 < $1.0 }
             .map { "\(SigV4.encode($0.0, keepSlash: false))=\(SigV4.encode($0.1, keepSlash: false))" }.joined(separator: "&")
-        guard let url = URL(string: "\(base.scheme!)://\(host)\(path)\(qs)") else { throw CloudError(.invalidConfig, "bad request URL") }
+        guard let url = URL(string: "\(scheme)://\(host)\(path)\(qs)") else { throw CloudError(.invalidConfig, "bad request URL") }
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue(SigV4.authorization(method: method, path: path, query: query, headers: h, payloadHash: payload, cred: cred,
                                          region: config.signingRegion ?? config.region), forHTTPHeaderField: "Authorization")
         for (k, v) in h where k != "host" { req.setValue(v, forHTTPHeaderField: k) }
-        do {
-            let (data, res) = if let body { try await session.upload(for: req, from: body) } else { try await session.data(for: req) }
-            let http = res as! HTTPURLResponse
-            if !(200..<300).contains(http.statusCode) { throw Self.error(http, data) }
-            return (data, http)
-        } catch let e as CloudError { throw e }
+        return req
+    }
+
+    /// Runs `call`, turning transport failures and cancellation into contract errors.
+    private func mapped<T>(_ call: () async throws -> T) async throws -> T {
+        do { return try await call() } catch let e as CloudError { throw e }
         catch let e as URLError {
             if e.code == .cancelled { throw CloudError(.cancelled, "operation cancelled") }
             throw CloudError(.network, "connection failed (\(e.code.rawValue))")
         } catch is CancellationError { throw CloudError(.cancelled, "operation cancelled") }
+    }
+
+    private func send(_ method: String, _ key: String = "", query: [(String, String)] = [], body: Data? = nil,
+                       headers extra: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+        let req = try await request(method, key, query: query, body: body, headers: extra)
+        return try await mapped {
+            let (data, res) = if let body { try await session.upload(for: req, from: body) } else { try await session.data(for: req) }
+            let http = res as! HTTPURLResponse
+            if !(200..<300).contains(http.statusCode) { throw Self.error(http, data) }
+            return (data, http)
+        }
     }
 
     private static func tag(_ xml: String, _ name: String) -> String? {
@@ -181,6 +216,52 @@ public final class S3Backend: CloudBackend, @unchecked Sendable {
     }
 
     public func get(_ key: String) async throws -> Data { try await send("GET", key).0 }
+
+    public func getRange(_ key: String, offset: Int64, length: Int64) async throws -> Data {
+        if length <= 0 { return Data() }
+        let (data, res) = try await send("GET", key, headers: ["range": "bytes=\(offset)-\(offset + length - 1)"])
+        if res.statusCode == 206 { return data }
+        // A server that ignores Range answers 200 with the whole object.
+        let from = Int(min(Int64(data.count), offset))
+        return data.subdata(in: from..<Int(min(Int64(data.count), offset + length)))
+    }
+
+    /// Streams to a system temporary file (URLSession download), then moves it to `file`. Nothing is kept in memory.
+    public func download(_ key: String, to file: URL) async throws -> BackendObject {
+        let req = try await request("GET", key, query: [], body: nil, headers: [:])
+        return try await mapped {
+            let (tmp, res) = try await session.download(for: req)
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            let http = res as! HTTPURLResponse
+            if !(200..<300).contains(http.statusCode) {
+                let h = try? FileHandle(forReadingFrom: tmp)
+                let body = (try? h?.read(upToCount: 64 * 1024)) ?? nil
+                try? h?.close()
+                throw Self.error(http, body ?? Data())
+            }
+            let size = ((try? FileManager.default.attributesOfItem(atPath: tmp.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            if http.value(forHTTPHeaderField: "Content-Encoding") == nil, let want = Int64(http.value(forHTTPHeaderField: "Content-Length") ?? ""),
+               want != size {
+                throw CloudError(.network, "connection closed before the whole object arrived")
+            }
+            try? FileManager.default.removeItem(at: file)
+            try FileManager.default.moveItem(at: tmp, to: file)
+            return BackendObject(key: key, size: size, modified: http.value(forHTTPHeaderField: "Last-Modified"),
+                                 etag: (http.value(forHTTPHeaderField: "ETag") ?? "").replacingOccurrences(of: "\"", with: ""))
+        }
+    }
+
+    /// Presigned GET (query-string SigV4) for streaming players. Anyone holding it can read the object until it expires:
+    /// never log, show or store it.
+    public func signedGet(_ key: String, expiresIn seconds: Int) async throws -> URL {
+        guard (1...604_800).contains(seconds) else { throw CloudError(.invalidConfig, "a signed link lasts 1 second to 7 days") }
+        let cred = try await credentials(config.credentialRef, config.sessionTokenRef)
+        let (scheme, host, path) = try location(key)
+        let q = SigV4.presignQuery(method: "GET", path: path, host: host, cred: cred, region: config.signingRegion ?? config.region,
+                                   date: Date(), expires: seconds)
+        guard let url = URL(string: "\(scheme)://\(host)\(path)?\(q)") else { throw CloudError(.invalidConfig, "bad request URL") }
+        return url
+    }
 
     public func put(_ key: String, _ data: Data) async throws -> BackendObject {
         _ = try await send("PUT", key, body: data, headers: ["content-length": String(data.count)])

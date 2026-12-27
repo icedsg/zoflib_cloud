@@ -77,4 +77,30 @@ public protocol CloudBackend: Sendable {
     func put(_ key: String, _ data: Data) async throws -> BackendObject
     func copy(_ src: String, to dst: String) async throws
     func delete(_ key: String) async throws
+    /// Bytes `offset ..< offset + length` of the object (the caller keeps the range inside the object).
+    func getRange(_ key: String, offset: Int64, length: Int64) async throws -> Data
+    /// Writes the object to `file` (created or replaced) without holding it in memory.
+    func download(_ key: String, to file: URL) async throws -> BackendObject
+    /// A link anyone can GET until it expires. Never log or show it.
+    func signedGet(_ key: String, expiresIn seconds: Int) async throws -> URL
+}
+
+/// Defaults for backends that hold objects in memory anyway (tests); S3Backend streams instead.
+public extension CloudBackend {
+    func getRange(_ key: String, offset: Int64, length: Int64) async throws -> Data {
+        let d = try await get(key)
+        let from = Int(min(Int64(d.count), max(0, offset)))
+        return d.subdata(in: from..<Int(min(Int64(d.count), Int64(from) + max(0, length))))
+    }
+
+    func download(_ key: String, to file: URL) async throws -> BackendObject {
+        let d = try await get(key)
+        try d.write(to: file)
+        guard let o = try await head(key) else { throw CloudError(.notFound, "no such item") }
+        return o
+    }
+
+    func signedGet(_ key: String, expiresIn seconds: Int) async throws -> URL {
+        throw CloudError(.unsupported, "this backend has no signed links")
+    }
 }
