@@ -2,9 +2,9 @@ name: Kotlin Android
 
 on:
   push:
-    paths: ["packages/android/**", "spec/**", "conformance/**", ".github/workflows/android.yml"]
+    paths: ["packages/android/**", "spec/**", "conformance/**", "fixtures/**", ".github/workflows/android.yml"]
   pull_request:
-    paths: ["packages/android/**", "spec/**", "conformance/**", ".github/workflows/android.yml"]
+    paths: ["packages/android/**", "spec/**", "conformance/**", "fixtures/**", ".github/workflows/android.yml"]
 
 jobs:
   test:

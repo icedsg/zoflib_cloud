@@ -1,0 +1,43 @@
+{
+  "thumbnails": "1",
+  "folder": ".zofle-thumbs/",
+  "reserved_first_segment_prefix": ".zofle-",
+  "name": {
+    "digest": "sha256",
+    "input": "\"zofle-thumb-v1\" LF <key as UTF-8 bytes, exactly as listed> LF <size in bytes, decimal ASCII>",
+    "template": ".zofle-thumbs/v1/{hex[0:2]}/{hex}.jpg",
+    "key_normalization": "none",
+    "hex": "lowercase, 64 characters"
+  },
+  "image": {
+    "format": "image/jpeg",
+    "encoding": "baseline, 8-bit sRGB, 4:2:0, orientation applied, no EXIF/XMP/ICC/GPS",
+    "long_side_px": 400,
+    "upscale": false,
+    "quality_start": 80,
+    "target_max_bytes": 40960,
+    "writer_max_bytes": 98304,
+    "reader_max_bytes": 262144
+  },
+  "metadata": {
+    "where": "JPEG COM segment (0xFFFE) before the first SOS",
+    "prefix": "zofle-thumb\u0000",
+    "body": "UTF-8 JSON object",
+    "max_body_bytes": 1024,
+    "fields": {
+      "v": "integer, required, 1",
+      "kind": "string, required: image | video | audio | pdf | other",
+      "size": "integer, required, the source size in bytes (equals the size in the name)",
+      "w": "integer, optional, source width in pixels after orientation",
+      "h": "integer, optional, source height in pixels after orientation",
+      "duration_ms": "integer, optional, video or audio length",
+      "taken": "string, optional, date taken: YYYY-MM-DDTHH:MM:SS with an optional Z or +HH:MM",
+      "pages": "integer, optional, PDF page count"
+    }
+  },
+  "video_frame": "the frame at min(1 s, half the length); a later frame may be used when that one is nearly black",
+  "first_view_max_source_bytes": 20971520,
+  "stale_after_seconds": 3600,
+  "missing_retry_seconds": 86400,
+  "local_cache_default_bytes": 209715200
+}

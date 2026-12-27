@@ -1,0 +1,222 @@
+{
+ "spec": "spec/thumbnails.md",
+ "about": "Thumbnail name, eligibility and reserved-key cases. Keys are byte-exact: key_utf8_hex is the key's UTF-8 bytes, so a JSON reader that normalizes text is caught. Expected values come from conformance/thumbnails.py.",
+ "cases": [
+  {
+   "note": "plain file at the top",
+   "key": "photo.jpg",
+   "size": 1234,
+   "key_utf8_hex": "70686f746f2e6a7067",
+   "name": ".zofle-thumbs/v1/0f/0f988f32dad0d0c4b9e5e1e5b4786272d5e72a45eddf44218b6d310213650006.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "nested phone camera path",
+   "key": "Pixel 9/DCIM/Camera/PXL_20261227_081500123.jpg",
+   "size": 3481234,
+   "key_utf8_hex": "506978656c20392f4443494d2f43616d6572612f50584c5f32303236313232375f3038313530303132332e6a7067",
+   "name": ".zofle-thumbs/v1/f5/f5058f8c79f4252ed6a18072cfe9ab2a60a1e5756fe8a86d6ec66b9d1c295be4.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "same key, other size",
+   "key": "Pixel 9/DCIM/Camera/PXL_20261227_081500123.jpg",
+   "size": 3481235,
+   "key_utf8_hex": "506978656c20392f4443494d2f43616d6572612f50584c5f32303236313232375f3038313530303132332e6a7067",
+   "name": ".zofle-thumbs/v1/28/28464d3c192886349621ef3a6fa9040265a88a49c1b9d643728b23657bd4dfda.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "accented, composed (NFC)",
+   "key": "Photos/\u00c9t\u00e9 2026/caf\u00e9.jpg",
+   "size": 2048000,
+   "key_utf8_hex": "50686f746f732fc38974c3a920323032362f636166c3a92e6a7067",
+   "name": ".zofle-thumbs/v1/af/af702dec66a85ee40853bb174e7f77c63356f3242421d06b65d78ff9f4c51d4f.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "accented, decomposed (NFD): a different key",
+   "key": "Photos/E\u0301te\u0301 2026/cafe\u0301.jpg",
+   "size": 2048000,
+   "key_utf8_hex": "50686f746f732f45cc817465cc8120323032362f63616665cc812e6a7067",
+   "name": ".zofle-thumbs/v1/c1/c1680e049b58a5886e6fa34b7fb92d969681e64fff51e077ee9abc6c01abf8b2.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "deep nesting",
+   "key": "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/deep.png",
+   "size": 77,
+   "key_utf8_hex": "612f622f632f642f652f662f672f682f692f6a2f6b2f6c2f6d2f6e2f6f2f702f646565702e706e67",
+   "name": ".zofle-thumbs/v1/a3/a3517a0fa39ec2dc224043f6381fa2f8af5aeb783fd533eb222b5a7ea411dc83.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "CJK",
+   "key": "\u5199\u771f/\u6771\u4eac/\u591c\u666f.heic",
+   "size": 1850001,
+   "key_utf8_hex": "e58699e79c9f2fe69db1e4baac2fe5a49ce699af2e68656963",
+   "name": ".zofle-thumbs/v1/27/2789a362a65d3108e485ab6ee3c116dc18655df3b23760535073460bc9dfca20.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "Devanagari",
+   "key": "\u092b\u093c\u094b\u091f\u094b/\u0926\u093f\u0935\u093e\u0932\u0940.mp4",
+   "size": 98000000,
+   "key_utf8_hex": "e0a4abe0a4bce0a58be0a49fe0a58b2fe0a4a6e0a4bfe0a4b5e0a4bee0a4b2e0a5802e6d7034",
+   "name": ".zofle-thumbs/v1/db/db5b357eb159c72827089d8796ccb9046b8569708c2d91b00bb81d92df201736.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "emoji (4-byte UTF-8)",
+   "key": "trip \ud83c\udf34/beach \ud83d\ude0e.mov",
+   "size": 52428800,
+   "key_utf8_hex": "7472697020f09f8cb42f626561636820f09f988e2e6d6f76",
+   "name": ".zofle-thumbs/v1/fc/fc761f77a0d0d814f96d3bafd56bd2bd0d6b8c9dc85f948e8a1a6fbc2ce7ee89.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "leading and inner spaces kept",
+   "key": " leading/two  spaces .jpg",
+   "size": 10,
+   "key_utf8_hex": "206c656164696e672f74776f2020737061636573202e6a7067",
+   "name": ".zofle-thumbs/v1/ee/eef4eea2c91703342cee94abe6e74342b86691d1e7e9f100d3488abb87eefc33.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "leading slash is part of the key",
+   "key": "/photo.jpg",
+   "size": 1234,
+   "key_utf8_hex": "2f70686f746f2e6a7067",
+   "name": ".zofle-thumbs/v1/ae/ae007c3ee1b80af9a25e18463072252e364e9c647b743d9af9128d8217b8568a.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "URL-like characters",
+   "key": "100% done/a+b=c&d?e#f.png",
+   "size": 4096,
+   "key_utf8_hex": "3130302520646f6e652f612b623d6326643f6523662e706e67",
+   "name": ".zofle-thumbs/v1/3e/3e06d96022759845b995125668dcac931d7fc0e6d4b76d918d906634e2eee079.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "backslash is an ordinary byte",
+   "key": "C:\\Users\\x.jpg",
+   "size": 4096,
+   "key_utf8_hex": "433a5c55736572735c782e6a7067",
+   "name": ".zofle-thumbs/v1/a8/a8e3a5c305da4912b01716bcaf6856e6b0b6eaa6d633d940af251c5e16744557.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "over 4 GiB",
+   "key": "videos/4k/long take.mov",
+   "size": 5368709120,
+   "key_utf8_hex": "766964656f732f346b2f6c6f6e672074616b652e6d6f76",
+   "name": ".zofle-thumbs/v1/08/085ca567ec02e8b976a3f1206684874395b8210b641bfbe8d0bd1957ea7c7783.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "empty file: no thumbnail",
+   "key": "notes/empty.txt",
+   "size": 0,
+   "key_utf8_hex": "6e6f7465732f656d7074792e747874",
+   "name": ".zofle-thumbs/v1/0b/0b716bef3ab80978c0e49b17ec16a95f2a13aaef4b237eef06ffee83138e34bd.jpg",
+   "eligible": false,
+   "hidden": false
+  },
+  {
+   "note": "folder entry: no thumbnail",
+   "key": "Photos/",
+   "size": 0,
+   "key_utf8_hex": "50686f746f732f",
+   "name": ".zofle-thumbs/v1/a3/a3f24bd2033341212f8883760f36da4de84833e04751f9a247179830e7ea96b4.jpg",
+   "eligible": false,
+   "hidden": false
+  },
+  {
+   "note": "thumbnail folder itself",
+   "key": ".zofle-thumbs/",
+   "size": 0,
+   "key_utf8_hex": "2e7a6f666c652d7468756d62732f",
+   "name": ".zofle-thumbs/v1/3c/3c221ac48314b7c3cdc280e138b32b9ec484136f601daa5c36182ce2afe7b211.jpg",
+   "eligible": false,
+   "hidden": true
+  },
+  {
+   "note": "a thumbnail: hidden, never thumbnailed",
+   "key": ".zofle-thumbs/v1/ab/ab00000000000000000000000000000000000000000000000000000000000000.jpg",
+   "size": 20000,
+   "key_utf8_hex": "2e7a6f666c652d7468756d62732f76312f61622f616230303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030302e6a7067",
+   "name": ".zofle-thumbs/v1/56/568d76d6b6e8df0928d7f93735319b58252bb52fc783f4ca61d91b72a8e7f736.jpg",
+   "eligible": false,
+   "hidden": true
+  },
+  {
+   "note": "upload inbox: reserved",
+   "key": ".zofle-inbox/AAAAAAAAAAAAAAAAAAAAAA.zofle",
+   "size": 900000000,
+   "key_utf8_hex": "2e7a6f666c652d696e626f782f414141414141414141414141414141414141414141412e7a6f666c65",
+   "name": ".zofle-thumbs/v1/81/81cba96ecaa81de6d5812b60e01aeb04069a9f2746773e69643c009357af082f.jpg",
+   "eligible": false,
+   "hidden": true
+  },
+  {
+   "note": "any .zofle- first segment is reserved",
+   "key": ".zofle-other",
+   "size": 5,
+   "key_utf8_hex": "2e7a6f666c652d6f74686572",
+   "name": ".zofle-thumbs/v1/6c/6cd8d5c8b30fd6677df8561a5cc5f6fb146f96d0e89afffbc2e2979b05ebb20d.jpg",
+   "eligible": false,
+   "hidden": true
+  },
+  {
+   "note": "not the first segment: ordinary",
+   "key": "photos/.zofle-thumbs/a.jpg",
+   "size": 5,
+   "key_utf8_hex": "70686f746f732f2e7a6f666c652d7468756d62732f612e6a7067",
+   "name": ".zofle-thumbs/v1/80/80dbdea10e86df58214298c0f3e212dabb10ca378ca6f18b0ec969ece8250bdb.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "no dash: ordinary",
+   "key": ".zofle/a.jpg",
+   "size": 5,
+   "key_utf8_hex": "2e7a6f666c652f612e6a7067",
+   "name": ".zofle-thumbs/v1/0e/0efe03c000884f0ea43981d0ffe007382d0a9e3f0974eeb6c92b46df8db2ece4.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "case matters: ordinary",
+   "key": ".Zofle-thumbs/a.jpg",
+   "size": 5,
+   "key_utf8_hex": "2e5a6f666c652d7468756d62732f612e6a7067",
+   "name": ".zofle-thumbs/v1/f8/f8b760753a496a696858774c3a25675f190fb4eaffb2426a1decfcaa01a288c9.jpg",
+   "eligible": true,
+   "hidden": false
+  },
+  {
+   "note": "dot file",
+   "key": ".hidden.jpg",
+   "size": 5,
+   "key_utf8_hex": "2e68696464656e2e6a7067",
+   "name": ".zofle-thumbs/v1/80/80df370bf9465dbfc658db2c89b0e6642122079f7925685bf0c5b5d244785b08.jpg",
+   "eligible": true,
+   "hidden": false
+  }
+ ]
+}

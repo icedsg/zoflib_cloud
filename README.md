@@ -13,11 +13,13 @@ language today: [SUPPORT.md](SUPPORT.md).
 |---|---|
 | `spec/contract.json` | Concepts, operations, options, receipts, path rules and cancellation semantics (versioned, `contract_version`). |
 | `spec/errors.json` | The normalized error codes every package returns. |
+| `spec/thumbnails.md`, `spec/thumbnails.json` | Preview pictures kept beside the files in `.zofle-thumbs/`: names from key + size, JPEG format, metadata, delete/move/rename rules, view-only roots, hidden keys; measured sizes in `spec/thumbnails-sizes.md`. |
 | `spec/providers.json` | 30 storage services with protocol, endpoint pattern, addressing, caveats and the official documentation each entry was checked against (`verified_at`). |
 | `conformance/cases/` | Language-neutral test cases: pagination, duplicate names, Unicode keys, cancellation, safe deletes and the basics. |
 | `conformance/run.py` | Runs the spec checks and every case against a driver. |
+| `conformance/thumbnails.py` | Reference for thumbnail names and reserved keys; checks `fixtures/thumbnails/names.json`. |
 | `conformance/fake_store.py` | Reference driver backed by an in-memory store, so the suite itself is tested. |
-| `fixtures/` | Redacted example connection configs and receipts. Credentials appear only as references. |
+| `fixtures/` | Redacted example connection configs and receipts, and thumbnail name cases (`fixtures/thumbnails/`). Credentials appear only as references. |
 | `packages/csharp/` | .NET 10+ contract models, provider presets, generic S3 adapter, conformance driver and tests. |
 | `packages/javascript/` | JavaScript/TypeScript package (Node 20+, no dependencies, types included): contract models, generic S3 adapter, conformance driver and tests. |
 | `packages/python/` | Python package (3.9+, standard library only): contract models, generic S3 adapter, conformance driver and tests. |

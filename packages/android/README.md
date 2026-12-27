@@ -25,6 +25,15 @@ The conformance driver uses an in-memory store. With `ZOFLIB_S3_ENDPOINT`, `ZOFL
 set, it runs the same suite through the S3 adapter instead (bucket `test-bucket`, emptied on every reset). Point it
 only at a disposable server such as `python conformance/fake_s3.py 0`.
 
+## Thumbnails
+
+`Thumbnails` follows `spec/thumbnails.md`: `Thumbnails.name(key, size)` gives the `.zofle-thumbs/` key of a file's
+preview (from the key exactly as listed and its size), `nameFor(item)` the same for a listed item (null for folders,
+empty files and reserved keys), `visible(items)` drops reserved `.zofle-` keys from a list, search or count, and
+`scaledSize(w, h)` the 400 px long-side size. `ThumbJpeg.withMeta(jpeg, ThumbMeta(...))` puts the source facts (kind,
+size, width, height, length, date taken, pages) into the JPEG as a COM segment and `ThumbJpeg.readMeta` reads them
+back. Making the picture itself (decode, rotate, scale, JPEG quality 80) is up to the app.
+
 ## Use
 
 ```kotlin

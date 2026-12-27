@@ -1,9 +1,9 @@
 name: Python
 on:
   push:
-    paths: ['packages/python/**', 'spec/**', 'conformance/**', '.github/workflows/python.yml']
+    paths: ['packages/python/**', 'spec/**', 'conformance/**', 'fixtures/**', '.github/workflows/python.yml']
   pull_request:
-    paths: ['packages/python/**', 'spec/**', 'conformance/**', '.github/workflows/python.yml']
+    paths: ['packages/python/**', 'spec/**', 'conformance/**', 'fixtures/**', '.github/workflows/python.yml']
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '${{ matrix.python }}' }
       - run: python -m unittest discover -s packages/python/tests
+      - name: Thumbnail name fixtures against the reference
+        run: python conformance/thumbnails.py
       - name: Shared conformance, memory backend (also checks the contract version and spec files)
         run: PYTHONPATH=packages/python python conformance/run.py python -m zoflib_cloud.driver
       - name: Shared conformance through the S3 adapter (disposable fake S3 server)
