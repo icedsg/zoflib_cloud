@@ -16,6 +16,9 @@ public sealed class S3CloudStore : ICloudStore, IDisposable
     readonly IAmazonS3 s3;
     static readonly IReadOnlySet<string> caps = new HashSet<string> { "list", "stat", "search", "upload", "multipart_upload", "download", "range_download", "copy", "move", "rename", "delete" };
 
+    // Signed links must be SigV4: unless this is set explicitly the SDK makes SigV2 links for us-east-1, the region
+    // most S3-compatible services use, and they refuse SigV2. Every other request is SigV4 already.
+    static S3CloudStore() => AWSConfigsS3.UseSignatureVersion4 = true;
     public S3CloudStore(S3ConnectionConfig config, CredentialResolver credentials) : this(config, Build(config, credentials)) { }
     internal S3CloudStore(S3ConnectionConfig config, IAmazonS3 client) { config.Validate(); this.config = config; s3 = client; }
     static IAmazonS3 Build(S3ConnectionConfig c, CredentialResolver resolver)
@@ -52,7 +55,9 @@ public sealed class S3CloudStore : ICloudStore, IDisposable
     {
         o ??= new(); var prefix = path.Length == 0 || path.EndsWith('/') ? path : path + "/";
         var r = await Safe(() => s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = root, Prefix = prefix, Delimiter = "/", ContinuationToken = token, MaxKeys = Math.Clamp(o.PageSize, 1, 1000) }, ct));
-        var items = r.S3Objects.Select(x => Item(root, x)).Concat(r.CommonPrefixes.Select(p => Folder(root, p))).ToList(); items.Sort(CompareUtf8);
+        // App data (.zofle-thumbs/ and the like) is never listed, unless the caller browses inside it on purpose.
+        var showReserved = Thumbnails.IsReserved(prefix);
+        var items = r.S3Objects.Select(x => Item(root, x)).Concat(r.CommonPrefixes.Select(p => Folder(root, p))).Where(x => showReserved || !Thumbnails.IsReserved(x.Path)).ToList(); items.Sort(CompareUtf8);
         return new(items, r.IsTruncated ? r.NextContinuationToken : null);
     }
     public async Task<CloudItem> StatAsync(string root, string path, CancellationToken ct = default)
@@ -62,13 +67,40 @@ public sealed class S3CloudStore : ICloudStore, IDisposable
     }
     public async Task<SearchResult> SearchAsync(string root, string under, string query, OperationOptions? o = null, CancellationToken ct = default)
     {
-        o ??= new(); var found = new List<CloudItem>(); string? token = null; var q = query.Normalize().ToUpperInvariant();
-        do { ct.ThrowIfCancellationRequested(); var r = await Safe(() => s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = root, Prefix = under, ContinuationToken = token, MaxKeys = Math.Clamp(o.PageSize, 1, 1000) }, ct)); foreach (var x in r.S3Objects) { if (!Name(x.Key).Normalize().ToUpperInvariant().Contains(q, StringComparison.Ordinal)) continue; if (found.Count >= o.Limit) return new(found, true); found.Add(Item(root, x)); } token = r.IsTruncated ? r.NextContinuationToken : null; } while (token is not null);
+        o ??= new(); var found = new List<CloudItem>(); string? token = null; var q = query.Normalize().ToUpperInvariant(); var showReserved = Thumbnails.IsReserved(under);
+        do { ct.ThrowIfCancellationRequested(); var r = await Safe(() => s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = root, Prefix = under, ContinuationToken = token, MaxKeys = Math.Clamp(o.PageSize, 1, 1000) }, ct)); foreach (var x in r.S3Objects) { if (!showReserved && Thumbnails.IsReserved(x.Key)) continue; if (!Name(x.Key).Normalize().ToUpperInvariant().Contains(q, StringComparison.Ordinal)) continue; if (found.Count >= o.Limit) return new(found, true); found.Add(Item(root, x)); } token = r.IsTruncated ? r.NextContinuationToken : null; } while (token is not null);
         found.Sort(CompareUtf8); return new(found, false);
     }
     public async Task DownloadAsync(string root, string path, Stream destination, OperationOptions? o = null, CancellationToken ct = default)
     {
         using var r = await Safe(() => s3.GetObjectAsync(new GetObjectRequest { BucketName = root, Key = path }, ct)); if (o?.MaxBytes is long m && r.ContentLength > m) throw new CloudException(CloudErrorCode.Quota, "Object exceeds max_bytes."); await r.ResponseStream.CopyToAsync(destination, ct);
+    }
+    public async Task<CloudItem> DownloadToFileAsync(string root, string path, string file, OperationOptions? o = null, CancellationToken ct = default)
+    {
+        var item = await StatAsync(root, path, ct);
+        if (item.Kind != CloudItemKind.File) throw new CloudException(CloudErrorCode.NotFound, "No such file.");
+        if (o?.MaxBytes is long m && item.Size > m) throw new CloudException(CloudErrorCode.Quota, "Object exceeds max_bytes.");
+        return await FileDownload.WriteAsync(file, s => DownloadAsync(root, path, s, o, ct), item, ct);
+    }
+    public async Task<byte[]> ReadAsync(string root, string path, long offset, int length, OperationOptions? o = null, CancellationToken ct = default)
+    {
+        FileDownload.CheckRange(offset, length);
+        var n = FileDownload.Clamp(await StatAsync(root, path, ct), offset, length);
+        if (n == 0) return [];
+        using var r = await Safe(() => s3.GetObjectAsync(new GetObjectRequest { BucketName = root, Key = path, ByteRange = new ByteRange(offset, offset + n - 1) }, ct));
+        var buffer = new byte[n]; var got = 0;
+        while (got < n) { var k = await Safe(async () => await r.ResponseStream.ReadAsync(buffer.AsMemory(got, n - got), ct)); if (k == 0) break; got += k; }
+        return got == n ? buffer : buffer[..got];
+    }
+    /// <summary>Presigned GET (query-string SigV4). The link is a bearer secret: never log, show or store it.</summary>
+    public async Task<Uri> SignedLinkAsync(string root, string path, TimeSpan? expiresIn = null, CancellationToken ct = default)
+    {
+        var seconds = FileDownload.LinkSeconds(expiresIn);
+        var item = await StatAsync(root, path, ct);
+        if (item.Kind != CloudItemKind.File) throw new CloudException(CloudErrorCode.NotFound, "No such file.");
+        var request = new GetPreSignedUrlRequest { BucketName = root, Key = path, Verb = HttpVerb.GET, Expires = DateTime.UtcNow.AddSeconds(seconds), Protocol = config.Endpoint.Scheme == Uri.UriSchemeHttp ? Protocol.HTTP : Protocol.HTTPS };
+        try { return new Uri(await s3.GetPreSignedURLAsync(request)); }
+        catch (AmazonClientException e) { throw new CloudException(CloudErrorCode.InvalidConfig, "A signed link could not be made for this account.", inner: e); }
     }
     async Task<string> FreeName(string root, string path, CancellationToken ct) { try { await StatAsync(root, path, ct); } catch (CloudException e) when (e.Code == CloudErrorCode.NotFound) { return path; } var slash=path.LastIndexOf('/');var dir=slash<0?"":path[..(slash+1)];var n=slash<0?path:path[(slash+1)..];var dot=n.LastIndexOf('.');var stem=dot>0?n[..dot]:n;var ext=dot>0?n[dot..]:"";for(var i=1;;i++){var p=$"{dir}{stem} ({i}){ext}";try{await StatAsync(root,p,ct);}catch(CloudException e)when(e.Code==CloudErrorCode.NotFound){return p;}} }
     async Task<string> Target(string root,string path,OverwriteMode mode,CancellationToken ct){try{await StatAsync(root,path,ct);if(mode==OverwriteMode.Fail)throw new CloudException(CloudErrorCode.Conflict,"Target exists.");if(mode==OverwriteMode.Rename)return await FreeName(root,path,ct);return path;}catch(CloudException e)when(e.Code==CloudErrorCode.NotFound){return path;}}
