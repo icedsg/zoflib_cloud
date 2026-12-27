@@ -7,6 +7,7 @@ import fake_s3
 from zoflib_cloud import (CloudError, CancelToken, Credential, S3Config, CONTRACT_VERSION, MemoryBackend, CloudStore,
                           s3_store, load_presets, config_from_preset, CODES)
 from zoflib_cloud.errors import redact
+from zoflib_cloud import thumbnails
 
 
 class S3Tests(unittest.TestCase):
@@ -94,6 +95,57 @@ class CoreTests(unittest.TestCase):
             if not tok: break
         self.assertEqual(seen, [f"p/f{i:02}" for i in range(25)])
         r = s.search("f", "p/", {"limit": 7}); self.assertEqual((len(r["items"]), r["truncated"]), (7, True))
+
+
+class ThumbnailTests(unittest.TestCase):
+    def test_fixtures(self):
+        with open(os.path.join(REPO, "fixtures", "thumbnails", "names.json"), encoding="utf-8") as f: cases = json.load(f)["cases"]
+        self.assertGreaterEqual(len(cases), 20)
+        for c in cases:
+            key, size, note = c["key"], c["size"], c["note"]
+            self.assertEqual(key.encode("utf-8").hex(), c["key_utf8_hex"], note)
+            self.assertEqual(thumbnails.name(key, size), c["name"], note)
+            self.assertEqual(thumbnails.eligible(key, size), c["eligible"], note)
+            self.assertEqual(thumbnails.is_reserved(key), c["hidden"], note)
+
+    def test_constants_match_spec(self):
+        with open(os.path.join(REPO, "spec", "thumbnails.json"), encoding="utf-8") as f: s = json.load(f)
+        img = s["image"]
+        self.assertEqual((s["folder"], s["reserved_first_segment_prefix"]), (thumbnails.FOLDER, thumbnails.RESERVED_PREFIX))
+        self.assertEqual((img["format"], img["long_side_px"], img["quality_start"]),
+                         (thumbnails.CONTENT_TYPE, thumbnails.LONG_SIDE_PX, thumbnails.QUALITY_START))
+        self.assertEqual((img["target_max_bytes"], img["writer_max_bytes"], img["reader_max_bytes"]),
+                         (thumbnails.TARGET_MAX_BYTES, thumbnails.WRITER_MAX_BYTES, thumbnails.READER_MAX_BYTES))
+        self.assertEqual(s["metadata"]["max_body_bytes"], thumbnails.MAX_META_BYTES)
+        self.assertEqual((s["first_view_max_source_bytes"], s["stale_after_seconds"], s["missing_retry_seconds"],
+                          s["local_cache_default_bytes"]),
+                         (thumbnails.FIRST_VIEW_MAX_SOURCE_BYTES, thumbnails.STALE_AFTER_SECONDS,
+                          thumbnails.MISSING_RETRY_SECONDS, thumbnails.LOCAL_CACHE_DEFAULT_BYTES))
+
+    def test_nfc_nfd_and_bad_size(self):
+        self.assertNotEqual(thumbnails.name("caf\u00e9.jpg", 10), thumbnails.name("cafe\u0301.jpg", 10))
+        for bad in (-1, 1.5, True, "3"):
+            with self.assertRaises(ValueError): thumbnails.name("a", bad)
+
+    def test_reserved_keys_hidden_from_store_listings(self):
+        b = MemoryBackend()
+        for k in (".zofle-thumbs/v1/ab/x.jpg", ".zofle-inbox/x.zofle", "a.jpg", "photos/.zofle-thumbs/b.jpg"): b.seed(k, b"xyz")
+        items = CloudStore(b, "r").list("")["items"]
+        self.assertEqual([i["path"] for i in thumbnails.visible(items)], ["a.jpg", "photos/"])
+        by = {i["path"]: i for i in items}
+        self.assertEqual(thumbnails.name_for(by["a.jpg"]), thumbnails.name("a.jpg", 3))
+        self.assertIsNone(thumbnails.name_for(by["photos/"]))
+        self.assertIsNone(thumbnails.name_for(by[".zofle-thumbs/"]))
+
+    def test_scaled_size_and_stale(self):
+        self.assertEqual(thumbnails.scaled_size(4032, 3024), (400, 300))
+        self.assertEqual(thumbnails.scaled_size(3024, 4032), (300, 400))
+        self.assertEqual(thumbnails.scaled_size(20000, 10), (400, 1))
+        self.assertEqual(thumbnails.scaled_size(640, 480, thumbnails.SMALL_LONG_SIDE_PX), (320, 240))
+        self.assertEqual(thumbnails.scaled_size(200, 100), (200, 100))
+        with self.assertRaises(ValueError): thumbnails.scaled_size(0, 10)
+        self.assertFalse(thumbnails.is_stale(1, 1 + 3600))
+        self.assertTrue(thumbnails.is_stale(1, 2 + 3600))
 
 
 if __name__ == "__main__": unittest.main()

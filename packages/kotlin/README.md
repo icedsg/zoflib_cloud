@@ -56,3 +56,7 @@ an injected Keystore-backed resolver and file-based streaming. The example inten
 
 Provider defaults and caveats are loaded from `spec/providers.json` with `ProviderPresets.load(inputStream)`, which
 accepts an Android asset stream as well as a JVM resource stream.
+
+## Thumbnails
+
+`Thumbnails` computes `.zofle-thumbs/` object keys, checks eligibility, filters reserved keys from listings with `Thumbnails.visible`, and scales target dimensions without upscaling (`spec/thumbnails.md`). `ThumbMeta` and `ThumbJpeg` encode and parse the source-file metadata JSON carried inside a thumbnail JPEG's `COM` segment. Rendering and decoding the image itself remain the caller's job.

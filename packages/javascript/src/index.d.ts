@@ -72,3 +72,18 @@ export function s3Store(config: S3Config, credentials: CredentialResolver, optio
 export interface Preset { id: string; name: string; protocol: 's3'; classification: string; endpoint_template: string | null; region: string | null; addressing: string; caveats: string }
 export function loadPresets(providersJson: string): Record<string, Preset>;
 export function configFromPreset(preset: Preset, o: { root: string; credentialRef: string; endpoint?: string; region?: string; allowInsecureHttp?: boolean }): S3Config;
+
+/** Thumbnail names, reserved keys, picture size and staleness (spec/thumbnails.md). */
+export namespace thumbnails {
+  const VERSION: 1; const FOLDER: '.zofle-thumbs/'; const RESERVED_PREFIX: '.zofle-'; const CONTENT_TYPE: 'image/jpeg';
+  const LONG_SIDE_PX: number; const SMALL_LONG_SIDE_PX: number; const QUALITY_START: number; const QUALITY_STEPS: readonly number[];
+  const TARGET_MAX_BYTES: number; const WRITER_MAX_BYTES: number; const READER_MAX_BYTES: number; const MAX_META_BYTES: number;
+  const FIRST_VIEW_MAX_SOURCE_BYTES: number; const STALE_AFTER_MS: number; const MISSING_RETRY_MS: number; const LOCAL_CACHE_DEFAULT_BYTES: number;
+  function name(key: string, size: number): string;
+  function isReserved(key: string): boolean;
+  function eligible(key: string, size: number): boolean;
+  function visible<T extends { path: string }>(items: T[]): T[];
+  function nameFor(item: Pick<CloudItem, 'path' | 'kind' | 'size'>): string | null;
+  function scaledSize(width: number, height: number, longSide?: number): [number, number];
+  function isStale(thumbModified: Date | string | number, fileModified: Date | string | number): boolean;
+}

@@ -10,3 +10,4 @@ export { loadPresets, configFromPreset } from './presets.js';
 export function s3Store(config, credentials, options) {
   return new CloudStore(new S3Backend(config, credentials, options), config.root);
 }
+export * as thumbnails from './thumbnails.js';

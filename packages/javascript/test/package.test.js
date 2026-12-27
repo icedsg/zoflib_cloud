@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
-import { s3Store, MemoryBackend, CloudStore, CloudError, Credential, CODES, CONTRACT_VERSION, redact, loadPresets, configFromPreset } from '../src/index.js';
+import { s3Store, MemoryBackend, CloudStore, CloudError, Credential, CODES, CONTRACT_VERSION, redact, loadPresets, configFromPreset, thumbnails } from '../src/index.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const readJson = (p) => JSON.parse(readFileSync(path.join(REPO, p), 'utf8'));
@@ -87,4 +87,45 @@ test('paging and bounded search on the memory backend', async () => {
   assert.equal(seen.length, 25);
   const r = await s.search('f', 'p/', { limit: 7 });
   assert.deepEqual([r.items.length, r.truncated], [7, true]);
+});
+
+test('thumbnail names, eligibility and reserved keys match the shared fixtures', () => {
+  const { cases } = readJson('fixtures/thumbnails/names.json');
+  assert.ok(cases.length >= 20);
+  for (const c of cases) {
+    assert.equal(Buffer.from(c.key, 'utf8').toString('hex'), c.key_utf8_hex, c.note);
+    assert.equal(thumbnails.name(c.key, c.size), c.name, c.note);
+    assert.equal(thumbnails.eligible(c.key, c.size), c.eligible, c.note);
+    assert.equal(thumbnails.isReserved(c.key), c.hidden, c.note);
+  }
+  assert.notEqual(thumbnails.name('caf\u00e9.jpg', 10), thumbnails.name('cafe\u0301.jpg', 10));
+  for (const bad of [-1, 1.5, '3', 2 ** 53]) assert.throws(() => thumbnails.name('a', bad), RangeError);
+});
+
+test('thumbnail constants match spec/thumbnails.json', () => {
+  const s = readJson('spec/thumbnails.json'), img = s.image;
+  assert.deepEqual([s.folder, s.reserved_first_segment_prefix, img.format], [thumbnails.FOLDER, thumbnails.RESERVED_PREFIX, thumbnails.CONTENT_TYPE]);
+  assert.deepEqual([img.long_side_px, img.quality_start, img.target_max_bytes, img.writer_max_bytes, img.reader_max_bytes, s.metadata.max_body_bytes],
+    [thumbnails.LONG_SIDE_PX, thumbnails.QUALITY_START, thumbnails.TARGET_MAX_BYTES, thumbnails.WRITER_MAX_BYTES, thumbnails.READER_MAX_BYTES, thumbnails.MAX_META_BYTES]);
+  assert.deepEqual([s.first_view_max_source_bytes, s.stale_after_seconds * 1000, s.missing_retry_seconds * 1000, s.local_cache_default_bytes],
+    [thumbnails.FIRST_VIEW_MAX_SOURCE_BYTES, thumbnails.STALE_AFTER_MS, thumbnails.MISSING_RETRY_MS, thumbnails.LOCAL_CACHE_DEFAULT_BYTES]);
+});
+
+test('reserved keys are left out of listings; scaled size and staleness', async () => {
+  const b = new MemoryBackend();
+  for (const k of ['.zofle-thumbs/v1/ab/x.jpg', '.zofle-inbox/x.zofle', 'a.jpg', 'photos/.zofle-thumbs/b.jpg']) b.seed(k, [1, 2, 3]);
+  const { items } = await new CloudStore(b, 'r').list('');
+  assert.deepEqual(thumbnails.visible(items).map((i) => i.path).sort(), ['a.jpg', 'photos/']);
+  const by = Object.fromEntries(items.map((i) => [i.path, i]));
+  assert.equal(thumbnails.nameFor(by['a.jpg']), thumbnails.name('a.jpg', 3));
+  assert.equal(thumbnails.nameFor(by['photos/']), null);
+  assert.equal(thumbnails.nameFor(by['.zofle-thumbs/']), null);
+  assert.deepEqual(thumbnails.scaledSize(4032, 3024), [400, 300]);
+  assert.deepEqual(thumbnails.scaledSize(3024, 4032), [300, 400]);
+  assert.deepEqual(thumbnails.scaledSize(20000, 10), [400, 1]);
+  assert.deepEqual(thumbnails.scaledSize(640, 480, thumbnails.SMALL_LONG_SIDE_PX), [320, 240]);
+  assert.deepEqual(thumbnails.scaledSize(200, 100), [200, 100]);
+  assert.throws(() => thumbnails.scaledSize(0, 10), RangeError);
+  assert.equal(thumbnails.isStale('2026-12-27T08:00:00Z', '2026-12-27T09:00:00Z'), false);
+  assert.equal(thumbnails.isStale('2026-12-27T08:00:00Z', '2026-12-27T09:00:01Z'), true);
 });

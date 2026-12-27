@@ -27,3 +27,10 @@ python conformance/run.py node packages/javascript/src/driver.js     # shared co
 
 Set `ZOFLIB_S3_ENDPOINT`, `ZOFLIB_S3_ACCESS`, `ZOFLIB_S3_SECRET` to run the same suite through the S3 adapter against a
 disposable endpoint (`python conformance/fake_s3.py 9090` is one).
+
+## Thumbnails
+
+`thumbnails` (exported from the package) gives the `.zofle-thumbs/` object key for a listed file (`name(key, size)`,
+`nameFor(item)`), whether a key may have one (`eligible`), which keys are app data (`isReserved`; drop them from lists,
+searches and counts with `visible(items)`), the picture size without upscaling (`scaledSize`) and the staleness rule
+(`isStale`), as in `spec/thumbnails.md`. Making and decoding the picture is the caller's job.
